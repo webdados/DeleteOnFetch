@@ -51,6 +51,8 @@ class DeleteOnFetchServiceProvider extends ServiceProvider
     {
         // Delete from server after set as seen / fetched
         \Eventy::addAction( 'fetch_emails.after_set_seen', array( $this, 'deleteMessage' ), 20, 3 );
+        // Do not import again what was fetched, trashed and emptied while it is still on the server
+        \Eventy::addFilter( 'fetch_emails.should_save_thread', array( $this, 'shouldSaveThread' ), 20, 2 );
         // Option on the Mailbox Fetching Emails options
         \Eventy::addAction( 'mailbox.connection_incoming.after_default_settings', array( $this, 'mailboxIncomingOptions' ) );
         \Eventy::addAction( 'mailbox.incoming_settings_before_save', array( $this, 'mailboxIncomingOptionsSave' ), 10, 2 );
@@ -168,18 +170,82 @@ class DeleteOnFetchServiceProvider extends ServiceProvider
         }
 
         // Record it for the delayed sweep instead of deleting now.
-        \Modules\DeleteOnFetch\Entities\PendingDeletion::updateOrCreate(
+        // firstOrCreate, never updateOrCreate: while the message stays on the server FreeScout sets it as
+        // seen again on every fetch, and that must not push the deletion date forward each time.
+        // The Message-ID identifies the message: on POP3 the uid is only its position on the server,
+        // which changes when other messages are deleted.
+        $message_id = self::messageId( $message );
+
+        $row = \Modules\DeleteOnFetch\Entities\PendingDeletion::firstOrCreate(
             array(
                 'mailbox_id' => $mailbox->id,
                 'folder'     => $message->getFolderPath(),
                 'uid'        => $message->uid,
             ),
             array(
+                'message_id'   => $message_id,
                 'delete_after' => \Carbon\Carbon::now()->addSeconds( $delay ),
                 'attempts'     => 0,
                 'last_error'   => null,
             )
         );
+
+        // The row may belong to another message that had the same position before (POP3): take it over.
+        if ( ! $row->wasRecentlyCreated && $message_id !== '' && $row->message_id !== $message_id ) {
+            $row->message_id   = $message_id;
+            $row->delete_after = \Carbon\Carbon::now()->addSeconds( $delay );
+            $row->attempts     = 0;
+            $row->last_error   = null;
+            $row->save();
+        }
+    }
+
+    /**
+     * Message-ID of a message as a plain string, or an empty string if it has none.
+     *
+     * @param \Webklex\PHPIMAP\Message $message
+     * @return string
+     */
+    public static function messageId( $message )
+    {
+        try {
+            return substr( trim( (string) $message->getMessageId(), " \t\n\r\0\x0B<>" ), 0, 255 );
+        } catch ( \Exception $e ) {
+            return '';
+        }
+    }
+
+    /**
+     * Do not import again a message that was already fetched and is only waiting on the server for its delayed deletion.
+     *
+     * FreeScout knows a message was fetched by its Message-ID in the threads table. When the conversation is deleted
+     * for good (trash emptied) that record is gone and, with the message still on the server, the next fetch would
+     * import it again. A pending deletion row with the same Message-ID means it was already fetched.
+     *
+     * @param bool  $should_save
+     * @param array $data        Data of the message to be saved (see fetch_emails.data_to_save)
+     * @return bool
+     */
+    public function shouldSaveThread( $should_save, $data )
+    {
+        if ( $should_save === false || empty( $data['message'] ) || empty( $data['mailbox'] ) ) {
+            return $should_save;
+        }
+
+        $message_id = self::messageId( $data['message'] );
+        if ( $message_id === '' ) {
+            return $should_save;
+        }
+
+        try {
+            $already = \Modules\DeleteOnFetch\Entities\PendingDeletion::where( 'mailbox_id', $data['mailbox']->id )
+                ->where( 'message_id', $message_id )
+                ->exists();
+        } catch ( \Exception $e ) {
+            return $should_save;
+        }
+
+        return $already ? false : $should_save;
     }
 
     /**

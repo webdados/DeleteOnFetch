@@ -1,5 +1,11 @@
 # Changelog
 
+## TBA
+
+* Fixed messages being fetched again after their conversations were deleted for good (trash emptied) while the "Deletion delay" still kept them on the server
+* Fixed the "Deletion delay" being postponed on every fetch for as long as the message was still on the server, so messages were never deleted from it
+* Fixed messages being identified by their position on the server, which on POP3 changes when other messages are deleted, so a delayed deletion could remove a different message: they are now identified by their Message-ID, and a delayed deletion recorded without one is dropped instead of deleting by position
+
 ## 3.0.1 - 2026-09-22
 
 * Fixed the module icon showing as a broken image in Manage > Modules until the module is activated

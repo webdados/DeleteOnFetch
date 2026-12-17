@@ -11,7 +11,7 @@ class PendingDeletion extends Model
 
     protected $table = 'deleteonfetch_pending_deletions';
 
-    protected $fillable = ['mailbox_id', 'uid', 'folder', 'delete_after', 'attempts', 'last_error'];
+    protected $fillable = ['mailbox_id', 'uid', 'message_id', 'folder', 'delete_after', 'attempts', 'last_error'];
 
     protected $dates = ['delete_after'];
 

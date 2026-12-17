@@ -5,6 +5,7 @@ namespace Modules\DeleteOnFetch\Console\Commands;
 use Illuminate\Console\Command;
 use Modules\DeleteOnFetch\Entities\PendingDeletion;
 use App\Mailbox;
+use Modules\DeleteOnFetch\Providers\DeleteOnFetchServiceProvider;
 
 class ProcessPendingDeletions extends Command
 {
@@ -55,18 +56,52 @@ class ProcessPendingDeletions extends Command
                     continue;
                 }
 
-                foreach ($folderRows as $row) {
-                    try {
-                        $message = $folder->query()->getMessageByUid($row->uid);
-                        if ($message) {
-                            $message->delete();
-                        }
-                        // Whether found-and-deleted or already gone, the goal is met.
-                        $row->delete();
-                    } catch (\Exception $e) {
-                        $this->fail(collect([$row]), $e->getMessage());
-                    }
+                $this->deleteRows($folder, $folderRows);
+            }
+        }
+    }
+
+    /**
+     * Delete from the server the messages of the due rows of one folder, each found by its Message-ID.
+     *
+     * @param \Webklex\PHPIMAP\Folder $folder
+     * @param \Illuminate\Support\Collection $folderRows
+     * @return void
+     */
+    public function deleteRows($folder, $folderRows)
+    {
+        // The messages of this folder, by Message-ID, loaded only if a position (uid) no longer matches.
+        $byMessageId = null;
+
+        foreach ($folderRows as $row) {
+            try {
+                if ((string) $row->message_id === '') {
+                    // Recorded before the Message-ID was kept: on POP3 the uid is only the position of the
+                    // message on the server and may belong to another message by now, so nothing is deleted.
+                    // The message gets a new row, with its Message-ID, the next time it is fetched.
+                    $row->delete();
+                    continue;
                 }
+
+                $message = $folder->query()->getMessageByUid($row->uid);
+                if (!$message || DeleteOnFetchServiceProvider::messageId($message) !== $row->message_id) {
+                    // Not at that position any more: find it by Message-ID.
+                    if ($byMessageId === null) {
+                        $byMessageId = [];
+                        foreach ($folder->query()->all()->leaveUnread()->get() as $candidate) {
+                            $byMessageId[DeleteOnFetchServiceProvider::messageId($candidate)] = $candidate;
+                        }
+                    }
+                    $message = $byMessageId[$row->message_id] ?? null;
+                }
+
+                if ($message && DeleteOnFetchServiceProvider::messageId($message) === $row->message_id) {
+                    $message->delete();
+                }
+                // Whether found-and-deleted or already gone, the goal is met.
+                $row->delete();
+            } catch (\Exception $e) {
+                $this->fail(collect([$row]), $e->getMessage());
             }
         }
     }
